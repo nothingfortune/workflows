@@ -17,6 +17,11 @@ on:
         type: string
         required: false
         default: '"ubuntu-latest"'
+      fetch-depth:
+        description: 'Commits to fetch, as for actions/checkout: 1 is the tip only (default), 0 is the full history a range check needs'
+        type: number
+        required: false
+        default: 1
 
 permissions:
   contents: read
@@ -27,6 +32,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: ${{ inputs.fetch-depth }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: '.nvmrc'

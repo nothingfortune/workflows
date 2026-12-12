@@ -31,6 +31,20 @@ jobs:
 
 A single label is still JSON, so it needs its own quotes: `'"my-runner"'`.
 
+## Fetching history in CI
+
+`ci.yml` checks out only the tip by default (`fetch-depth: 1`). A caller whose
+`npm run check` needs the commits a change adds, such as a secret scan over
+the pushed range, passes `fetch-depth: 0`:
+
+```yaml
+jobs:
+  check:
+    uses: nothingfortune/workflows/.github/workflows/ci.yml@<sha> # v<X.Y.Z>
+    with:
+      fetch-depth: 0
+```
+
 ## Releases
 
 Releases are automatic. On every push to `main`, `release.yml` runs
