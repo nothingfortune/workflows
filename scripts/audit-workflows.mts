@@ -196,7 +196,35 @@ export function auditFile(name: string, text: string): Finding[] {
     }
   }
 
+  // INV-8 — a SHA-pinned wrangler-action still installs a floating `wrangler@4` unless `wranglerVersion` is exact.
+  lines.forEach((l, i) => {
+    if (!/^\s*-?\s*uses:\s*cloudflare\/wrangler-action@/.test(l)) return;
+    const { from, to } = stepBounds(lines, i);
+    const version = lines
+      .slice(from, to)
+      .map((s) => /^\s*wranglerVersion:\s*(.*)$/.exec(s)?.[1])
+      .find((v) => v !== undefined);
+    const value = (version ?? '').replace(/\s+#.*$/, '').trim().replace(/^(['"])(.*)\1$/, '$2');
+    if (!EXACT_SEMVER.test(value)) {
+      add('INV-8 wrangler version not pinned', i + 1, version === undefined ? 'no wranglerVersion input' : `wranglerVersion ${value} is not an exact version`);
+    }
+  });
+
   return findings;
+}
+
+const EXACT_SEMVER = /^\d+\.\d+\.\d+$/;
+
+/** The lines of the step holding line `at`: from its `- ` line to the next line at that indent or shallower. */
+function stepBounds(lines: string[], at: number): { from: number; to: number } {
+  const indentOf = (s: string): number => s.length - s.trimStart().length;
+  const atIndent = indentOf(lines[at] ?? '');
+  let from = at;
+  while (from > 0 && !(/^\s*-\s/.test(lines[from] ?? '') && indentOf(lines[from] ?? '') <= atIndent)) from -= 1;
+  const dash = indentOf(lines[from] ?? '');
+  let to = from + 1;
+  while (to < lines.length && ((lines[to] ?? '').trim() === '' || indentOf(lines[to] ?? '') > dash)) to += 1;
+  return { from, to };
 }
 
 export function auditDir(dir: string): Finding[] {
