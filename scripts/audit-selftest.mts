@@ -31,6 +31,11 @@ const EXPECT: Record<string, string> = {
   'inv7-headref.yml': 'INV-7',
   'inv8-wrangler-missing.yml': 'INV-8',
   'inv8-wrangler-range.yml': 'INV-8',
+  // Codex round 1 on #36: the pin counts only as a direct child of the wrangler step's own `with:`.
+  'inv8-wrangler-env.yml': 'INV-8',
+  'inv8-wrangler-other-step.yml': 'INV-8',
+  'inv8-wrangler-comment.yml': 'INV-8',
+  'inv8-wrangler-block-scalar.yml': 'INV-8',
 };
 
 let failed = 0;

@@ -243,7 +243,7 @@ it is *safe*.
 | INV-5 | No environment dumps (`printenv`, bare `env`, `set -x`, `toJSON(secrets)`) | Spills every value the job holds into the log at once |
 | INV-6 | Explicit top-level `permissions:` | Without it the job inherits the repo default, which can be write-all |
 | INV-7 | No untrusted `github.event.*` interpolated into `run:` | Titles, branches and comment bodies can carry `$( )`; read them via `env:` so the shell never parses them |
-| INV-8 | Every `cloudflare/wrangler-action` step sets `wranglerVersion` to an exact version | The SHA-pinned action otherwise installs whatever `wrangler@4` is newest, so the code holding the Cloudflare token changes under a fixed pin |
+| INV-8 | Every `cloudflare/wrangler-action` step sets `with.wranglerVersion` to an exact version | The SHA-pinned action otherwise installs whatever `wrangler@4` is newest, so the code holding the Cloudflare token changes under a fixed pin |
 
 Run locally:
 

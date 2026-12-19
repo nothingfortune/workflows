@@ -196,17 +196,16 @@ export function auditFile(name: string, text: string): Finding[] {
     }
   }
 
-  // INV-8 — a SHA-pinned wrangler-action still installs a floating `wrangler@4` unless `wranglerVersion` is exact.
+  // INV-8 — a SHA-pinned wrangler-action still installs a floating `wrangler@4` unless `with.wranglerVersion` is exact.
   lines.forEach((l, i) => {
-    if (!/^\s*-?\s*uses:\s*cloudflare\/wrangler-action@/.test(l)) return;
-    const { from, to } = stepBounds(lines, i);
-    const version = lines
-      .slice(from, to)
-      .map((s) => /^\s*wranglerVersion:\s*(.*)$/.exec(s)?.[1])
-      .find((v) => v !== undefined);
-    const value = (version ?? '').replace(/\s+#.*$/, '').trim().replace(/^(['"])(.*)\1$/, '$2');
+    if (!/^\s*-\s/.test(l)) return;
+    const keys = stepKeys(lines, i);
+    if (!/^cloudflare\/wrangler-action@/.test(keys.get('uses')?.value ?? '')) return;
+    const withKey = keys.get('with');
+    const version = withKey ? childKeys(lines, withKey).get('wranglerVersion')?.value : undefined;
+    const value = (version ?? '').replace(/^(['"])(.*)\1$/, '$2');
     if (!EXACT_SEMVER.test(value)) {
-      add('INV-8 wrangler version not pinned', i + 1, version === undefined ? 'no wranglerVersion input' : `wranglerVersion ${value} is not an exact version`);
+      add('INV-8 wrangler version not pinned', i + 1, version === undefined ? 'no with.wranglerVersion input' : `wranglerVersion ${value} is not an exact version`);
     }
   });
 
@@ -215,16 +214,40 @@ export function auditFile(name: string, text: string): Finding[] {
 
 const EXACT_SEMVER = /^\d+\.\d+\.\d+$/;
 
-/** The lines of the step holding line `at`: from its `- ` line to the next line at that indent or shallower. */
-function stepBounds(lines: string[], at: number): { from: number; to: number } {
-  const indentOf = (s: string): number => s.length - s.trimStart().length;
-  const atIndent = indentOf(lines[at] ?? '');
-  let from = at;
-  while (from > 0 && !(/^\s*-\s/.test(lines[from] ?? '') && indentOf(lines[from] ?? '') <= atIndent)) from -= 1;
-  const dash = indentOf(lines[from] ?? '');
-  let to = from + 1;
+type Key = { line: number; indent: number; value: string };
+
+const indentOf = (s: string): number => s.length - s.trimStart().length;
+const KEY = /^(\s*)([A-Za-z_][\w-]*):(?:\s+(.*?))?\s*$/;
+const stripComment = (v: string): string => v.replace(/(^|\s)#.*$/, '').trim();
+
+/** The mapping keys at exactly `indent` in lines [from, to), by YAML position: deeper lines and comments are not keys. */
+function keysAt(lines: string[], from: number, to: number, indent: number): Map<string, Key> {
+  const keys = new Map<string, Key>();
+  for (let i = from; i < to; i += 1) {
+    const m = KEY.exec(lines[i] ?? '');
+    if (m?.[2] && (m[1] ?? '').length === indent) keys.set(m[2], { line: i, indent, value: stripComment(m[3] ?? '') });
+  }
+  return keys;
+}
+
+/** The top-level keys of the step whose `- ` is at line `at`, including the key written on the dash line. */
+function stepKeys(lines: string[], at: number): Map<string, Key> {
+  const dashLine = lines[at] ?? '';
+  const dash = indentOf(dashLine);
+  const keyIndent = dash + 1 + indentOf(dashLine.slice(dash + 1));
+  let to = at + 1;
   while (to < lines.length && ((lines[to] ?? '').trim() === '' || indentOf(lines[to] ?? '') > dash)) to += 1;
-  return { from, to };
+  // The dash is blanked so the first key sits at the same indent as the step's other keys.
+  const view = lines.map((s, i) => (i === at ? ' '.repeat(keyIndent) + s.slice(keyIndent) : s));
+  return keysAt(view, at, to, keyIndent);
+}
+
+/** The direct children of a block-mapping key: the keys at the indent of its first non-blank, non-comment line. */
+function childKeys(lines: string[], parent: Key): Map<string, Key> {
+  let to = parent.line + 1;
+  while (to < lines.length && ((lines[to] ?? '').trim() === '' || indentOf(lines[to] ?? '') > parent.indent)) to += 1;
+  const first = lines.slice(parent.line + 1, to).find((s) => s.trim() !== '' && !s.trim().startsWith('#'));
+  return first === undefined ? new Map() : keysAt(lines, parent.line + 1, to, indentOf(first));
 }
 
 export function auditDir(dir: string): Finding[] {

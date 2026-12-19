@@ -11,24 +11,50 @@ const LINES = readFileSync(WORKFLOW, 'utf8').split('\n');
 
 const leadingSpaces = (l: string): number => l.length - l.trimStart().length;
 
-function stepStart(id: string): number {
-  const start = LINES.findIndex((l) => new RegExp(`^\\s+id: ${id}$`).test(l));
-  assert.notEqual(start, -1, `no step with id ${id} in deploy-design-preview.yml`);
-  return start;
+type Step = { keyIndent: number; keys: Map<string, { line: number; value: string }> };
+
+// The job's steps with their top-level keys, by YAML position, so text inside a value never counts as a key.
+function steps(): Step[] {
+  const list = LINES.findIndex((l) => /^\s+steps:$/.test(l));
+  assert.notEqual(list, -1, 'no steps: in deploy-design-preview.yml');
+  const dash = leadingSpaces(LINES.slice(list + 1).find((l) => l.trim() !== '') ?? '');
+  const out: Step[] = [];
+  for (const [i, l] of LINES.entries()) {
+    if (i <= list) continue;
+    if (l.trim() !== '' && leadingSpaces(l) < dash) break;
+    if (leadingSpaces(l) === dash && l.trimStart().startsWith('- ')) out.push({ keyIndent: dash + 2, keys: new Map() });
+    const step = out.at(-1);
+    const m = /^(\s*)([A-Za-z_][\w-]*):\s*(.*)$/.exec(leadingSpaces(l) === dash ? l.replace('- ', '  ') : l);
+    if (step && m?.[2] && (m[1] ?? '').length === step.keyIndent) step.keys.set(m[2], { line: i, value: m[3] ?? '' });
+  }
+  return out;
+}
+
+function refuseStep(): Step {
+  const step = steps().find((s) => s.keys.get('id')?.value === 'refuse-links');
+  assert.ok(step, 'no step with id refuse-links in deploy-design-preview.yml');
+  return step;
+}
+
+// The lines nested under a step key, up to the next line at the step's key indent or shallower.
+function under(step: Step, key: string): string[] {
+  const k = step.keys.get(key);
+  assert.ok(k, `refuse-links has no ${key}:`);
+  const body = [];
+  for (const l of LINES.slice(k.line + 1)) {
+    if (l.trim() !== '' && leadingSpaces(l) <= step.keyIndent) break;
+    body.push(l);
+  }
+  return body;
 }
 
 // The `run: |` block of the step with id `refuse-links`, dedented: the exact script the job runs.
 function refuseScript(): string {
-  const start = stepStart('refuse-links');
-  const run = LINES.findIndex((l, i) => i > start && /^\s+run: \|$/.test(l));
-  assert.notEqual(run, -1, 'refuse-links has no run: | block');
-  const indent = leadingSpaces(LINES[run + 1] ?? '');
-  const body = [];
-  for (const l of LINES.slice(run + 1)) {
-    if (l.trim() !== '' && leadingSpaces(l) < indent) break;
-    body.push(l.slice(indent));
-  }
-  return body.join('\n');
+  const step = refuseStep();
+  assert.equal(step.keys.get('run')?.value, '|', 'refuse-links has no run: | block');
+  const body = under(step, 'run');
+  const indent = leadingSpaces(body.find((l) => l.trim() !== '') ?? '');
+  return body.map((l) => l.slice(indent)).join('\n');
 }
 
 function tree() {
@@ -188,20 +214,18 @@ test('a newline in an offending name cannot start a new workflow command', () =>
 });
 
 test('the refusal runs before any wrangler step', () => {
-  const refuse = stepStart('refuse-links');
-  const firstWrangler = LINES.findIndex((l) => /uses:\s*cloudflare\/wrangler-action@/.test(l));
+  const all = steps();
+  const refuse = all.indexOf(refuseStep());
+  const firstWrangler = all.findIndex((s) => /^cloudflare\/wrangler-action@/.test(s.keys.get('uses')?.value ?? ''));
   assert.notEqual(firstWrangler, -1);
   assert.ok(refuse < firstWrangler, 'refuse-links must come before the first cloudflare/wrangler-action step');
 });
 
 test('the deploy path reaches the refusal through env, never interpolated into the script', () => {
-  const start = stepStart('refuse-links');
-  const step = [];
-  for (const l of LINES.slice(start + 1)) {
-    if (/^\s+- /.test(l) && leadingSpaces(l) < leadingSpaces(LINES[start] ?? '')) break;
-    step.push(l);
-  }
-  assert.ok(step.some((l) => /^\s+DEPLOY_PATH: \$\{\{ inputs\.path \}\}$/.test(l)));
-  assert.ok(step.some((l) => /^\s+shell: bash$/.test(l)));
+  const step = refuseStep();
+  const env = under(step, 'env');
+  const childIndent = leadingSpaces(env.find((l) => l.trim() !== '') ?? '');
+  assert.ok(env.some((l) => leadingSpaces(l) === childIndent && l.trim() === 'DEPLOY_PATH: ${{ inputs.path }}'));
+  assert.equal(step.keys.get('shell')?.value, 'bash');
   assert.doesNotMatch(refuseScript(), /\$\{\{/);
 });
