@@ -215,7 +215,8 @@ test('a newline in an offending name cannot start a new workflow command', () =>
 
 test('the refusal runs before any wrangler step', () => {
   const all = steps();
-  const refuse = all.indexOf(refuseStep());
+  const refuse = all.findIndex((s) => s.keys.get('id')?.value === 'refuse-links');
+  assert.notEqual(refuse, -1, 'no step with id refuse-links in deploy-design-preview.yml');
   const firstWrangler = all.findIndex((s) => /^cloudflare\/wrangler-action@/.test(s.keys.get('uses')?.value ?? ''));
   assert.notEqual(firstWrangler, -1);
   assert.ok(refuse < firstWrangler, 'refuse-links must come before the first cloudflare/wrangler-action step');

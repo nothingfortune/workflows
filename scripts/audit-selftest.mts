@@ -36,6 +36,13 @@ const EXPECT: Record<string, string> = {
   'inv8-wrangler-other-step.yml': 'INV-8',
   'inv8-wrangler-comment.yml': 'INV-8',
   'inv8-wrangler-block-scalar.yml': 'INV-8',
+  // Codex round 2 on #36: comments and blank lines inside a step must not end it, and every wrangler-action reference must be accounted for.
+  'inv8-comment-before-uses.yml': 'INV-8',
+  'inv8-uses-first-comment-in-with.yml': 'INV-8',
+  'inv8-two-steps-one-pinned.yml': 'INV-8',
+  // Shapes the step reader cannot attribute: only the fail-closed reference count catches them.
+  'inv8-flow-step.yml': 'INV-8',
+  'inv8-quoted-uses.yml': 'INV-8',
 };
 
 let failed = 0;

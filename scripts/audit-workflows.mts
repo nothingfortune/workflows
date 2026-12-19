@@ -197,15 +197,24 @@ export function auditFile(name: string, text: string): Finding[] {
   }
 
   // INV-8 — a SHA-pinned wrangler-action still installs a floating `wrangler@4` unless `with.wranglerVersion` is exact.
+  const wranglerSteps = new Set<number>();
   lines.forEach((l, i) => {
     if (!/^\s*-\s/.test(l)) return;
     const keys = stepKeys(lines, i);
-    if (!/^cloudflare\/wrangler-action@/.test(keys.get('uses')?.value ?? '')) return;
+    const uses = keys.get('uses');
+    if (!uses || !/^cloudflare\/wrangler-action@/.test(uses.value)) return;
+    wranglerSteps.add(uses.line);
     const withKey = keys.get('with');
     const version = withKey ? childKeys(lines, withKey).get('wranglerVersion')?.value : undefined;
     const value = (version ?? '').replace(/^(['"])(.*)\1$/, '$2');
     if (!EXACT_SEMVER.test(value)) {
       add('INV-8 wrangler version not pinned', i + 1, version === undefined ? 'no with.wranglerVersion input' : `wranglerVersion ${value} is not an exact version`);
+    }
+  });
+  // Fail closed: a reference the step reader did not attribute to a step is a finding, not a pass.
+  lines.forEach((l, i) => {
+    if (!isComment(l) && l.includes('cloudflare/wrangler-action@') && !wranglerSteps.has(i)) {
+      add('INV-8 wrangler version not pinned', i + 1, 'cloudflare/wrangler-action reference not proven to be a step with an exact with.wranglerVersion');
     }
   });
 
@@ -217,6 +226,9 @@ const EXACT_SEMVER = /^\d+\.\d+\.\d+$/;
 type Key = { line: number; indent: number; value: string };
 
 const indentOf = (s: string): number => s.length - s.trimStart().length;
+const isComment = (s: string): boolean => s.trimStart().startsWith('#');
+// Blank and comment lines never end a block: YAML lets a comment sit at any indent.
+const insideBlock = (s: string, indent: number): boolean => s.trim() === '' || isComment(s) || indentOf(s) > indent;
 const KEY = /^(\s*)([A-Za-z_][\w-]*):(?:\s+(.*?))?\s*$/;
 const stripComment = (v: string): string => v.replace(/(^|\s)#.*$/, '').trim();
 
@@ -236,7 +248,7 @@ function stepKeys(lines: string[], at: number): Map<string, Key> {
   const dash = indentOf(dashLine);
   const keyIndent = dash + 1 + indentOf(dashLine.slice(dash + 1));
   let to = at + 1;
-  while (to < lines.length && ((lines[to] ?? '').trim() === '' || indentOf(lines[to] ?? '') > dash)) to += 1;
+  while (to < lines.length && insideBlock(lines[to] ?? '', dash)) to += 1;
   // The dash is blanked so the first key sits at the same indent as the step's other keys.
   const view = lines.map((s, i) => (i === at ? ' '.repeat(keyIndent) + s.slice(keyIndent) : s));
   return keysAt(view, at, to, keyIndent);
@@ -245,8 +257,8 @@ function stepKeys(lines: string[], at: number): Map<string, Key> {
 /** The direct children of a block-mapping key: the keys at the indent of its first non-blank, non-comment line. */
 function childKeys(lines: string[], parent: Key): Map<string, Key> {
   let to = parent.line + 1;
-  while (to < lines.length && ((lines[to] ?? '').trim() === '' || indentOf(lines[to] ?? '') > parent.indent)) to += 1;
-  const first = lines.slice(parent.line + 1, to).find((s) => s.trim() !== '' && !s.trim().startsWith('#'));
+  while (to < lines.length && insideBlock(lines[to] ?? '', parent.indent)) to += 1;
+  const first = lines.slice(parent.line + 1, to).find((s) => s.trim() !== '' && !isComment(s));
   return first === undefined ? new Map() : keysAt(lines, parent.line + 1, to, indentOf(first));
 }
 
