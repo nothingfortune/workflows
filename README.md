@@ -177,7 +177,24 @@ behind exit code `2` still exit `2`. The only keys allowed are `$schema` and
 | `ci.yml`                    | The gate: `npm ci` + `npm run check`, least-privilege.                                                                |
 | `scope.yml`                 | Doc-only classifier: outputs `doc_only` = `true`/`false`/`unknown`; callers gate jobs with `if:` and pick the fail direction.|
 | `e2e.yml`                   | Playwright vs the BUILT app; draft-skipped; dormant (no-op) until the repo has a `playwright.config.*`.               |
-| `deploy-design-preview.yml` | Static design suite → Cloudflare Pages; main = production, branches = previews; project auto-named `<repo>-design`.   |
+| `deploy-design-preview.yml` | Static design suite → Cloudflare Pages; main = production, branches = previews; project auto-named `<repo>-design`. Refuses symbolic links and special files in the deploy path; wrangler pinned (see below). |
+
+## Deploying the design preview
+
+`deploy-design-preview.yml` checks the deploy `path` before wrangler runs.
+The job fails, with an error naming each path, when `path` is missing, is
+not a directory, or has a symbolic link as itself or a parent, or when
+anything under it is neither a regular file nor a directory. Wrangler
+follows links when it uploads, so a committed link to a runner key or a
+token file would otherwise publish the target to a public Pages URL.
+
+Wrangler itself is pinned with the action's `wranglerVersion` input, and
+`npm run audit` (INV-8) fails if a wrangler step loses the pin. Dependabot
+bumps the action's SHA but cannot see a version inside `with:`. Whoever
+reviews a Dependabot bump of `cloudflare/wrangler-action` sets both
+`wranglerVersion` values to the output of `npm view wrangler version` in
+that PR. A Cloudflare security advisory for wrangler is bumped the same
+way, without waiting for Dependabot.
 
 ## Caller snippets
 
@@ -213,7 +230,7 @@ secret when the caller is in another org.
 
 These workflows run **with each consumer's secrets, inside each consumer's
 repo**. One bad commit here would land on every project at once, so the repo
-enforces seven structural invariants in CI (`npm run audit`, run by
+enforces eight structural invariants in CI (`npm run audit`, run by
 `self.yml`). `actionlint` proves the YAML is *correct*; this proves
 it is *safe*.
 
@@ -226,6 +243,7 @@ it is *safe*.
 | INV-5 | No environment dumps (`printenv`, bare `env`, `set -x`, `toJSON(secrets)`) | Spills every value the job holds into the log at once |
 | INV-6 | Explicit top-level `permissions:` | Without it the job inherits the repo default, which can be write-all |
 | INV-7 | No untrusted `github.event.*` interpolated into `run:` | Titles, branches and comment bodies can carry `$( )`; read them via `env:` so the shell never parses them |
+| INV-8 | Every `cloudflare/wrangler-action` step sets `with.wranglerVersion` to an exact version | The SHA-pinned action otherwise installs whatever `wrangler@4` is newest, so the code holding the Cloudflare token changes under a fixed pin |
 
 Run locally:
 
@@ -237,7 +255,8 @@ node scripts/audit-workflows.mts .github/workflows
 `scripts/fixtures/` holds one deliberately-broken workflow per invariant. The
 selftest asserts each is caught **and** that every invariant has a fixture, so
 a rule cannot silently rot into a no-op — a guard that only ever passes is
-indistinguishable from no guard. (Both bugs found while writing it were
+indistinguishable from no guard. Fixtures named `ok-*.yml` hold spellings a rule must
+accept, so a rule cannot pass by flagging everything. (Both bugs found while writing it were
 false-negative/false-positive bugs in the auditor itself, caught by these
 fixtures: INV-1 missed the inline `on: pull_request_target` spelling, and
 INV-6 flagged `permissions: {}` — the *most* restrictive setting — as missing.)
