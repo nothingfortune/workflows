@@ -217,15 +217,130 @@ function withFakeGh(script: string, vars: Record<string, string>): { status: num
   return { status: r.status, calls: readFileSync(log, 'utf8').split('\n').filter(Boolean) };
 }
 
+// The step that disables auto-merge without commenting: the fail-safe, as opposed to the hold step.
 const failSafeStep = (): string[] => {
-  const found = steps().find((s) => ifOf(s)?.includes('failure()'));
-  assert.ok(found, 'no step runs on failure()');
+  const found = steps().find((s) => s.some((l) => l.includes('gh pr merge --disable-auto')) && !s.some((l) => l.includes('gh pr comment')));
+  assert.ok(found, 'no fail-safe step');
   return found;
 };
 
-test('the last step runs only after a failure, for Dependabot only', () => {
+type JobState = {
+  status: 'success' | 'failure' | 'cancelled';
+  decision: '' | 'merge' | 'hold';
+  hold: '' | 'success' | 'failure' | 'cancelled' | 'skipped';
+  actor?: string;
+};
+
+// A minimal evaluator for the expression subset step conditions use; an unknown name or token throws.
+function runsWhen(condition: string, st: JobState): boolean {
+  const names: Record<string, string> = {
+    'github.actor': st.actor ?? 'dependabot[bot]',
+    'steps.decide.outputs.decision': st.decision,
+    'steps.hold.outcome': st.hold,
+  };
+  const calls: Record<string, boolean> = {
+    always: true,
+    success: st.status === 'success',
+    failure: st.status === 'failure',
+    cancelled: st.status === 'cancelled',
+  };
+  const tokens = condition.match(/\s*('[^']*'|&&|\|\||==|!=|!|\(|\)|[A-Za-z_][\w.-]*)/g)?.map((t) => t.trim()) ?? [];
+  assert.equal(tokens.join(''), condition.replace(/\s+/g, ''), `unparsed text in: ${condition}`);
+  let i = 0;
+  const peek = (): string | undefined => tokens[i];
+  const take = (): string => {
+    const t = tokens[i++];
+    assert.ok(t !== undefined, 'unexpected end of condition');
+    return t;
+  };
+  const primary = (): string | boolean => {
+    const t = take();
+    if (t === '!') return !truthy(primary());
+    if (t === '(') {
+      const v = or();
+      assert.equal(take(), ')');
+      return v;
+    }
+    if (t.startsWith("'")) return t.slice(1, -1);
+    if (peek() === '(') {
+      take();
+      assert.equal(take(), ')');
+      assert.ok(t in calls, `unknown function ${t}`);
+      return calls[t] ?? false;
+    }
+    assert.ok(t in names, `unknown name ${t}`);
+    return names[t] ?? '';
+  };
+  const truthy = (v: string | boolean): boolean => v !== '' && v !== false;
+  const cmp = (): string | boolean => {
+    const left = primary();
+    const op = peek();
+    if (op !== '==' && op !== '!=') return left;
+    take();
+    const right = primary();
+    return op === '==' ? left === right : left !== right;
+  };
+  const and = (): string | boolean => {
+    let v = cmp();
+    while (peek() === '&&') {
+      take();
+      const r = cmp();
+      v = truthy(v) && truthy(r);
+    }
+    return v;
+  };
+  const or = (): string | boolean => {
+    let v = and();
+    while (peek() === '||') {
+      take();
+      const r = and();
+      v = truthy(v) || truthy(r);
+    }
+    return v;
+  };
+  const result = truthy(or());
+  assert.equal(i, tokens.length, `trailing tokens in: ${condition}`);
+  // Without a status function GitHub adds an implicit success().
+  const hasStatusCheck = /\b(always|success|failure|cancelled)\(\)/.test(condition);
+  return result && (hasStatusCheck || st.status === 'success');
+}
+
+const FAIL_SAFE_CASES: Array<[string, JobState, boolean]> = [
+  ['a run cancelled before the decision (timeout or cancel) disables', { status: 'cancelled', decision: '', hold: '' }, true],
+  ['a run that failed before the decision disables', { status: 'failure', decision: '', hold: '' }, true],
+  ['a merge decision is never undone', { status: 'success', decision: 'merge', hold: 'skipped' }, false],
+  ['a merge decision whose merge step failed is never undone', { status: 'failure', decision: 'merge', hold: 'skipped' }, false],
+  ['a merge decision cancelled afterwards is never undone', { status: 'cancelled', decision: 'merge', hold: 'skipped' }, false],
+  ['a completed hold does not act twice', { status: 'success', decision: 'hold', hold: 'success' }, false],
+  ['a hold whose step failed disables', { status: 'failure', decision: 'hold', hold: 'failure' }, true],
+  ['a hold whose step was cancelled disables', { status: 'cancelled', decision: 'hold', hold: 'cancelled' }, true],
+  ['a run by anyone but Dependabot never acts', { status: 'cancelled', decision: '', hold: '', actor: 'someone' }, false],
+];
+
+for (const [name, st, expected] of FAIL_SAFE_CASES) {
+  test(`fail-safe step: ${name}`, () => {
+    const condition = ifOf(failSafeStep());
+    assert.ok(condition);
+    assert.equal(runsWhen(condition, st), expected);
+  });
+}
+
+test('the condition evaluator applies precedence and the implicit success()', () => {
+  const st: JobState = { status: 'failure', decision: 'hold', hold: 'failure' };
+  assert.equal(runsWhen("always() || steps.hold.outcome == 'x' && failure()", st), true);
+  assert.equal(runsWhen("(always() || cancelled()) && steps.decide.outputs.decision != 'hold'", st), false);
+  assert.equal(runsWhen("github.actor == 'dependabot[bot]'", st), false);
+  assert.throws(() => runsWhen('steps.other.outcome', st), /unknown name/);
+});
+
+test('the fail-safe step is last and has its own short timeout', () => {
   assert.deepEqual(steps().at(-1), failSafeStep());
-  assert.equal(ifOf(failSafeStep()), "failure() && github.actor == 'dependabot[bot]'");
+  const t = failSafeStep().map((l) => /^\s+timeout-minutes: (\d+)$/.exec(l)?.[1]).find((v) => v !== undefined);
+  assert.ok(t !== undefined && Number(t) <= 2, `timeout-minutes: ${t}`);
+});
+
+test('the hold step has the id the fail-safe condition reads', () => {
+  assert.ok(stepWithId('hold').some((l) => l.includes('gh pr comment')));
 });
 
 test('a failed changed-file listing fails the job, and the failure step then disables an earlier auto-merge', () => {

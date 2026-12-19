@@ -8,7 +8,8 @@ name: Dependabot auto-merge (reusable)
 #   - never a PR that changes anything under .github/, whatever the ecosystem;
 #   - everything else is held with a comment for a human, and an auto-merge
 #     enabled on an earlier run is turned off;
-#   - a run that fails before deciding also turns auto-merge off (fail closed).
+#   - a run that fails, times out or is cancelled before a hold or merge
+#     decision completes also turns auto-merge off (fail closed).
 # Why npm only: a github-actions or docker bump changes code that runs with
 # the repo's own permissions, and its PR's required checks run that new code.
 #
@@ -147,6 +148,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Hold for review
+        id: hold
         if: steps.decide.outputs.decision == 'hold'
         shell: bash
         env:
@@ -161,8 +163,10 @@ jobs:
           fi
           gh pr comment "$PR_URL" --body "$COMMENT"
 
-      - name: Disable auto-merge after a failure
-        if: failure() && github.actor == 'dependabot[bot]'
+      # always(): failure() alone skips a cancelled or timed-out run; a merge decision is never undone.
+      - name: Disable auto-merge unless a decision completed
+        if: always() && github.actor == 'dependabot[bot]' && steps.decide.outputs.decision != 'merge' && (steps.decide.outputs.decision != 'hold' || steps.hold.outcome != 'success')
+        timeout-minutes: 2
         shell: bash
         env:
           PR_URL: ${{ github.event.pull_request.html_url }}
