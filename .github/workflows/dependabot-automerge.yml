@@ -2,10 +2,14 @@ name: Dependabot auto-merge (reusable)
 
 # Enables GitHub's native auto-merge on Dependabot PRs. Auto-merge only
 # COMPLETES once required status checks pass — that guarantee comes from
-# branch protection on main, not from this workflow. Policy (ported from
-# outerReach): auto-merge patch + minor for every ecosystem, plus majors
-# for development-only dependencies; a major PRODUCTION bump is held with
-# a comment for a human.
+# branch protection on main, not from this workflow. Policy:
+#   - only ecosystems in the `ecosystems` input auto-merge (default: npm only);
+#   - patch and minor updates, plus majors of development-only dependencies;
+#   - never a PR that changes anything under .github/, whatever the ecosystem;
+#   - everything else is held with a comment for a human, and an auto-merge
+#     enabled on an earlier run is turned off.
+# Why npm only: a github-actions or docker bump changes code that runs with
+# the repo's own permissions, and its PR's required checks run that new code.
 #
 # Caller (requires branch protection with required checks to be meaningful):
 #   name: Dependabot auto-merge
@@ -14,7 +18,9 @@ name: Dependabot auto-merge (reusable)
 #   jobs:
 #     auto-merge:
 #       uses: nothingfortune/workflows/.github/workflows/dependabot-automerge.yml@<sha> # v<X.Y.Z>
-#       with: { merge_method: squash }   # optional; repos requiring linear history need squash or rebase
+#       with:
+#         merge_method: squash             # optional; repos requiring linear history need squash or rebase
+#         ecosystems: '["npm_and_yarn"]'   # optional; the default. Add e.g. "docker" to opt it back in.
 
 on:
   workflow_call:
@@ -29,6 +35,11 @@ on:
         type: string
         required: false
         default: 'merge'
+      ecosystems:
+        description: 'Dependabot package ecosystems that may auto-merge, as a JSON array of fetch-metadata names (default: ["npm_and_yarn"])'
+        type: string
+        required: false
+        default: '["npm_and_yarn"]'
 
 permissions:
   contents: write
@@ -53,27 +64,98 @@ jobs:
         id: meta
         uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
 
-      - name: Enable auto-merge (patch/minor, or dev-dependency major)
-        if: >-
-          steps.meta.outputs.update-type == 'version-update:semver-patch' ||
-          steps.meta.outputs.update-type == 'version-update:semver-minor' ||
-          (steps.meta.outputs.dependency-type == 'direct:development' &&
-           steps.meta.outputs.update-type == 'version-update:semver-major')
+      - name: List changed files
+        id: files
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          list="$RUNNER_TEMP/changed-files"
+          # previous_filename too: a rename out of .github/ still changes .github/.
+          gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/files?per_page=100" --jq '.[] | .filename, (.previous_filename // empty)' > "$list"
+          echo "path=$list" >> "$GITHUB_OUTPUT"
+
+      - name: Decide whether to auto-merge
+        id: decide
+        shell: bash
+        env:
+          ECOSYSTEMS: ${{ inputs.ecosystems }}
+          ECOSYSTEM: ${{ steps.meta.outputs.package-ecosystem }}
+          UPDATE_TYPE: ${{ steps.meta.outputs.update-type }}
+          DEPENDENCY_TYPE: ${{ steps.meta.outputs.dependency-type }}
+          CHANGED_FILES: ${{ steps.files.outputs.path }}
+        run: |
+          out="${GITHUB_OUTPUT:-/dev/stdout}"
+          if ! jq -en --argjson e "${ECOSYSTEMS:-}" '$e | type == "array" and all(.[]; type == "string")' > /dev/null 2>&1; then
+            echo "::error::ecosystems must be a JSON array of strings, such as '[\"npm_and_yarn\"]'"
+            exit 1
+          fi
+          listed=0
+          github_path=""
+          if [ -f "${CHANGED_FILES:-}" ]; then
+            while IFS= read -r f || [ -n "$f" ]; do
+              [ -n "$f" ] || continue
+              listed=$((listed + 1))
+              case "$f" in .github/*) github_path="$f" ;; esac
+            done < "$CHANGED_FILES"
+          fi
+          allowed="$(jq -n --argjson e "$ECOSYSTEMS" --arg x "${ECOSYSTEM:-}" 'any($e[]; . == $x)')"
+          reason=""
+          comment=""
+          if [ "$listed" -eq 0 ]; then
+            reason="no-files"
+            comment="Dependabot auto-merge could not list this PR's changed files — held for manual review."
+          elif [ -n "$github_path" ]; then
+            echo "changes .github/: $github_path"
+            reason="github-dir"
+            comment="This bump changes files under .github/, which run with this repo's permissions — held for manual review; auto-merge never takes workflow changes."
+          elif [ "$allowed" != "true" ]; then
+            reason="ecosystem"
+            comment="The ${ECOSYSTEM:-unknown} ecosystem is not opted in to auto-merge (the ecosystems input) — held for manual review."
+          else
+            case "${UPDATE_TYPE:-}" in
+              version-update:semver-patch | version-update:semver-minor) ;;
+              version-update:semver-major)
+                if [ "${DEPENDENCY_TYPE:-}" != "direct:development" ]; then
+                  reason="major-production"
+                  comment="Major PRODUCTION dependency bump — held for manual review per the dependabot-majors policy (take it deliberately in a dedicated branch, or close)."
+                fi
+                ;;
+              *)
+                reason="update-type"
+                comment="Unclassified update (no semver update type) — held for manual review."
+                ;;
+            esac
+          fi
+          if [ -z "$reason" ]; then
+            echo "decision=merge" >> "$out"
+          else
+            echo "decision=hold" >> "$out"
+          fi
+          echo "reason=$reason" >> "$out"
+          echo "comment=$comment" >> "$out"
+
+      - name: Enable auto-merge
+        if: steps.decide.outputs.decision == 'merge'
         run: gh pr merge --auto "--$MERGE_METHOD" "$PR_URL"
         env:
           MERGE_METHOD: ${{ inputs.merge_method }}
           PR_URL: ${{ github.event.pull_request.html_url }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Hold a major production bump for review
-        if: >-
-          steps.meta.outputs.update-type == 'version-update:semver-major' &&
-          steps.meta.outputs.dependency-type != 'direct:development'
-        run: >-
-          gh pr comment "$PR_URL" --body
-          "Major PRODUCTION dependency bump — held for manual review per the
-          dependabot-majors policy (take it deliberately in a dedicated
-          branch, or close)."
+      - name: Hold for review
+        if: steps.decide.outputs.decision == 'hold'
+        shell: bash
         env:
+          COMMENT: ${{ steps.decide.outputs.comment }}
           PR_URL: ${{ github.event.pull_request.html_url }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # An auto-merge enabled by an earlier run would otherwise still complete.
+          enabled="$(gh pr view "$PR_URL" --json autoMergeRequest --jq '.autoMergeRequest != null')"
+          if [ "$enabled" = "true" ]; then
+            gh pr merge --disable-auto "$PR_URL"
+          fi
+          gh pr comment "$PR_URL" --body "$COMMENT"

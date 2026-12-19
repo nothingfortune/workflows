@@ -9,9 +9,10 @@ repo sources instead of re-porting. Battle-tested in
 GitHub release; `v1` moves to the newest `v1.x.y`. Callers pin the release's
 commit SHA with its tag as a comment — `@<sha> # v1.1.1` — and Dependabot
 bumps them. It reads the tag to title the PR ("from 1.1.0 to 1.1.1") and to
-classify it as patch, minor or major, which is what lets auto-merge take
-patches and minors; a commit with no semver tag gives an untitled,
-unclassified SHA-to-SHA bump that always waits for a human.
+classify it as patch, minor or major; a commit with no semver tag gives an
+untitled, unclassified SHA-to-SHA bump. These are GitHub Actions bumps, so
+the shared auto-merge holds them for a human either way (see
+[Dependabot auto-merge](#dependabot-auto-merge)).
 
 ## Choosing the runner
 
@@ -178,6 +179,7 @@ behind exit code `2` still exit `2`. The only keys allowed are `$schema` and
 | `scope.yml`                 | Doc-only classifier: outputs `doc_only` = `true`/`false`/`unknown`; callers gate jobs with `if:` and pick the fail direction.|
 | `e2e.yml`                   | Playwright vs the BUILT app; draft-skipped; dormant (no-op) until the repo has a `playwright.config.*`.               |
 | `deploy-design-preview.yml` | Static design suite → Cloudflare Pages; main = production, branches = previews; project auto-named `<repo>-design`. Refuses symbolic links and special files in the deploy path; wrangler pinned (see below). |
+| `dependabot-automerge.yml` | Auto-merges Dependabot npm patches, minors and dev-dependency majors; holds everything else for a human (below).      |
 
 ## Deploying the design preview
 
@@ -195,6 +197,43 @@ reviews a Dependabot bump of `cloudflare/wrangler-action` sets both
 `wranglerVersion` values to the output of `npm view wrangler version` in
 that PR. A Cloudflare security advisory for wrangler is bumped the same
 way, without waiting for Dependabot.
+
+## Dependabot auto-merge
+
+`dependabot-automerge.yml` turns on GitHub's auto-merge for a Dependabot PR
+only when all of these hold:
+
+- the PR's ecosystem is in the `ecosystems` input, which defaults to
+  `'["npm_and_yarn"]'`;
+- the update is a patch or minor, or a major of a development-only
+  dependency;
+- the PR changes nothing under `.github/`, whatever its ecosystem.
+
+Anything else gets one comment saying why it is held, and an auto-merge
+that an earlier run enabled is turned off. GitHub Actions and Docker bumps
+change code that runs with the repo's own permissions, and the PR's required
+checks run that new code, so a passing gate proves nothing about them.
+
+**Breaking default change.** Before this policy, patches and minors
+auto-merged in every ecosystem; now GitHub Actions and Docker bumps wait for
+a person. It ships as a minor release: no caller has to change anything to
+keep working, the change only holds more PRs, and a minor lets each caller's
+current auto-merge take the fix. A caller that wants another ecosystem back
+opts in with fetch-metadata's ecosystem name:
+
+```yaml
+jobs:
+  auto-merge:
+    uses: nothingfortune/workflows/.github/workflows/dependabot-automerge.yml@<sha> # v<X.Y.Z>
+    with:
+      ecosystems: '["npm_and_yarn","docker"]'
+```
+
+Opting in `github_actions` still holds every bump under `.github/`, which
+covers workflow files; it would let through only an action bump outside
+`.github/`, such as a composite `action.yml` elsewhere. A malformed `ecosystems` value fails the job. The
+decision runs in the `decide` step, and `scripts/dependabot-automerge.test.mts`
+runs that step's script over a table of cases.
 
 ## Caller snippets
 
