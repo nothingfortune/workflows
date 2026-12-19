@@ -210,7 +210,9 @@ only when all of these hold:
 - the PR changes nothing under `.github/`, whatever its ecosystem.
 
 Anything else gets one comment saying why it is held, and an auto-merge
-that an earlier run enabled is turned off. GitHub Actions and Docker bumps
+that an earlier run enabled is turned off. A run that fails before it
+decides (metadata, the file listing, or `jq` missing on a self-hosted runner)
+turns auto-merge off too. GitHub Actions and Docker bumps
 change code that runs with the repo's own permissions, and the PR's required
 checks run that new code, so a passing gate proves nothing about them.
 

@@ -7,7 +7,8 @@ name: Dependabot auto-merge (reusable)
 #   - patch and minor updates, plus majors of development-only dependencies;
 #   - never a PR that changes anything under .github/, whatever the ecosystem;
 #   - everything else is held with a comment for a human, and an auto-merge
-#     enabled on an earlier run is turned off.
+#     enabled on an earlier run is turned off;
+#   - a run that fails before deciding also turns auto-merge off (fail closed).
 # Why npm only: a github-actions or docker bump changes code that runs with
 # the repo's own permissions, and its PR's required checks run that new code.
 #
@@ -159,3 +160,16 @@ jobs:
             gh pr merge --disable-auto "$PR_URL"
           fi
           gh pr comment "$PR_URL" --body "$COMMENT"
+
+      - name: Disable auto-merge after a failure
+        if: failure() && github.actor == 'dependabot[bot]'
+        shell: bash
+        env:
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # Fail closed: a run that could not decide must not leave an earlier auto-merge armed.
+          enabled="$(gh pr view "$PR_URL" --json autoMergeRequest --jq '.autoMergeRequest != null')"
+          if [ "$enabled" = "true" ]; then
+            gh pr merge --disable-auto "$PR_URL"
+          fi
